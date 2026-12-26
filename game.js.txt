@@ -1,0 +1,219 @@
+// game.js – لعبة "مغامرة المعلم" prototype
+// يعتمد على Phaser 3 ويدعم العربية RTL
+
+const config = {
+    type: Phaser.AUTO,
+    width: window.innerWidth,
+    height: window.innerHeight,
+    backgroundColor: '#87CEEB', // سماء خفيفة
+    physics: {
+        default: 'arcade',
+        arcade: {
+            gravity: { y: 0 },
+            debug: false
+        }
+    },
+    scene: {
+        preload,
+        create,
+        update
+    }
+};
+
+let player;
+let cursors;
+let spaceKey;
+let currentScene = 'entrance'; // can be: entrance, office, classroom, library
+let xp = 0;
+let level = 1;
+
+// ---------- تجهيز الأصول ----------
+function preload() {
+    // لا نحتاج صور لأننا نرسم بالأشكال (Graphics)
+    // يمكنك لاحقاً إضافة صور من assets/ folder
+}
+
+// ---------- إنشاء العالم ----------
+function create() {
+    // تمكين التمرير في العالم الكبير (لو زاد حجم المدرسة لاحقاً)
+    this.cameras.main.setBounds(0, 0, 800, 600);
+
+    // === زراعة خريطة بسيطة (مناطق) ===
+    const zones = {
+        entrance: {
+            x: 0, y: 0, w: 200, h: 200,
+            npc: { x: 50, y: 150, name: 'المدير حسان', text: 'أهلاً بك في المدرسة. استلم جدولك.' },
+            missionTrigger: 'firstDay'
+        },
+        office: {
+            x: 200, y: 0, w: 200, h: 200,
+            npc: { x: 100, y: 150, name: 'مساعدة المدير', text: 'يمكنك التسجيل في كشوف الحضور.' },
+            missionTrigger: 'meetDirector'
+        },
+        classroom: {
+            x: 400, y: 0, w: 200, h: 200,
+            npc: { x: 50, y: 150, name: 'طالب خالد', text: 'أنا متوتر من الحصة القادمة.' },
+            missionTrigger: 'studentProblem'
+        },
+        library: {
+            x: 600, y: 0, w: 200, h: 200,
+            npc: { x: 100, y: 150, name: 'المسؤول المكتبة', text: 'هل تبحث عن كتاب؟ أنا هنا للمساعدة.' },
+            missionTrigger: 'libraryPuzzle'
+        }
+    };
+
+    // رسم المناطق كـ rectangles لتسهيل الكشف عن التصادم
+    for (const key in zones) {
+        const z = zones[key];
+        const graphics = this.add.graphics();
+        graphics.fillStyle(0xffffff, 0.3);
+        graphics.fillRect(z.x, z.y, z.w, z.h);
+        graphics.setInteractive(new Phaser.Geom.Rectangle(z.x, z.y, z.w, z.h), 'pointer');
+        graphics.on('pointerdown', (pointer) => {
+            if (Phaser.Geom.Rectangle.Contains(new Phaser.Geom.Rectangle(z.x, z.y, z.w, z.h), player.x, player.y)) {
+                enterZone(key, z, this);
+            }
+        });
+    }
+
+    // === اللاعب (ممثل مستطيل بسيط مع كتابة "معلم") ===
+    const graphics = this.add.graphics();
+    graphics.fillStyle(0x2c3e50, 1);
+    graphics.fillRect(100, 100, 50, 80);
+    // كتابة اسم اللاعب
+    this.add.text(100, 85, 'معلم', { font: '20px Amiri', fill: '#fff' }).setOrigin(0.5);
+
+    player = this.physics.add.sprite(150, 300, 'player'); // الرسم فوق
+    player.setCollideWorldBounds(true);
+    // نضع player في المنطقة البداية
+    player.x = zones.entrance.x + 50;
+    player.y = zones.entrance.y + 150;
+
+    // === مفاتيح الحركة ===
+    cursors = this.input.keyboard.createCursorKeys();
+    spaceKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SPACE);
+
+    // === لوحة المعلومات (UI) ===
+    const ui = document.getElementById('ui-overlay');
+    ui.innerHTML = `
+        <h2>معرفة المعلم</h2>
+        <div class="mission active" id="mission-1">المهمة 1: أول يوم في المدرسة – الوصول لغرفة المعلمين</div>
+        <div class="mission" id="mission-2" style="display:none">المهمة 2: التعرف على المدير</div>
+        <div class="mission" id="mission-3" style="display:none">المهمة 3: استلام الجدول</div>
+        <div>XP: <span id="xp-num">0</span> / 100</div>
+        <div><div id="xp-bar"><div id="xp-fill"></div></div></div>
+    `;
+
+    // === تحميل التقدم المحفوظ ===
+    loadProgress();
+
+    // === حدث تفاعل (E) ===
+    this.input.keyboard.on('keydown-E', () => interactWithNPC());
+}
+
+// ---------- دخول منطقة ----------
+function enterZone(key, zoneInfo, scene) {
+    currentScene = key;
+    player.x = zoneInfo.x + 50;
+    player.y = zoneInfo.y + 150;
+    showNPCInfo(zoneInfo.npc);
+    checkMissionTrigger(zoneInfo.missionTrigger);
+}
+
+// ---------- إظهار info NPC ----------
+function showNPCInfo(npc) {
+    const ui = document.getElementById('ui-overlay');
+    const existing = document.getElementById('npc-info');
+    if (existing) existing.remove();
+    const div = document.createElement('div');
+    div.id = 'npc-info';
+    div.style.marginTop = '8px';
+    div.style.padding = '8px';
+    div.style.background = '#e8f6ff';
+    div.style.borderRadius = '6px';
+    div.innerHTML = `<strong>${npc.name}:</strong> ${npc.text}`;
+    ui.insertBefore(div, ui.firstChild);
+}
+
+// ---------- التحقق من تنشيط مهمة ----------
+function checkMissionTrigger(trig) {
+    const ui = document.getElementById('ui-overlay');
+    document.querySelectorAll('#ui-overlay .mission').forEach(m => m.style.display = 'none');
+    if (trig === 'firstDay') {
+        document.getElementById('mission-1').style.display = 'block';
+    } else if (trig === 'meetDirector') {
+        document.getElementById('mission-2').style.display = 'block';
+    } else if (trig === 'studentProblem') {
+        document.getElementById('mission-3').style.display = 'block';
+    }
+}
+
+// ---------- التفاعل مع NPC (عند ضغط E) ----------
+function interactWithNPC() {
+    const zones = {
+        entrance: { name: 'المدير حسان', text: 'أهلاً بك في المدرسة. استلم جدولك.' },
+        office: { name: 'مساعدة المدير', text: 'يمكنك التسجيل في كشوف الحضور.' },
+        classroom: { name: 'طالب خالد', text: 'أنا متوتر من الحصة القادمة.' },
+        library: { name: 'المسؤول المكتبة', text: 'هل تبحث عن كتاب؟ أنا هنا للمساعدة.' }
+    };
+    const info = zones[currentScene];
+    showNPCInfo({ name: info.name, text: info.text });
+    advanceMission();
+}
+
+// ---------- تقدم المهمة ----------
+function advanceMission() {
+    const ui = document.getElementById('ui-overlay');
+    const missionsList = ['mission-1', 'mission-2', 'mission-3'];
+    let currentIdx = 0;
+    missionsList.forEach(id => {
+        const el = document.getElementById(id);
+        if (el.style.display !== 'none') {
+            el.classList.add('completed');
+            el.style.display = 'none';
+            currentIdx++;
+        }
+    });
+    if (currentIdx < missionsList.length) {
+        document.getElementById(missionsList[currentIdx]).style.display = 'block';
+    }
+    // إضافة XP
+    xp += 10;
+    document.getElementById('xp-num').innerText = xp;
+    document.getElementById('xp-fill').style.width = `${(xp / 100) * 100}%`;
+    saveProgress();
+}
+
+// ---------- LocalStorage ----------
+function loadProgress() {
+    const data = localStorage.getItem('teacherAdventure');
+    if (data) {
+        const p = JSON.parse(data);
+        xp = p.xp || 0;
+        level = p.level || 1;
+        document.getElementById('xp-num').innerText = xp;
+        document.getElementById('xp-fill').style.width = `${(xp / 100) * 100}%`;
+    }
+}
+function saveProgress() {
+    localStorage.setItem('teacherAdventure', JSON.stringify({ xp, level }));
+}
+
+// ---------- تحديث الدورة ----------
+function update() {
+    if (cursors.left.isDown || cursors.a.isDown) {
+        player.x -= 3;
+    } else if (cursors.right.isDown || cursors.d.isDown) {
+        player.x += 3;
+    }
+    if (cursors.up.isDown || cursors.w.isDown) {
+        player.y -= 3;
+    } else if (cursors.down.isDown || cursors.s.isDown) {
+        player.y += 3;
+    }
+    player.x = Phaser.Math.Clamp(player.x, 0, 800);
+    player.y = Phaser.Math.Clamp(player.y, 0, 600);
+}
+
+// تشغيل اللعبة
+const game = new Phaser.Game(config);
